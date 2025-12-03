@@ -1,0 +1,55 @@
+multitenancy_enabled: false
+
+blocks_storage:
+  backend: filesystem
+  filesystem:
+    dir: /tmp/mimir/data
+
+compactor:
+  data_dir: /tmp/mimir/compactor
+  sharding_ring:
+    kvstore:
+      store: memberlist
+
+distributor:
+  ring:
+    kvstore:
+      store: memberlist
+
+ingester:
+  ring:
+    replication_factor: 1
+    kvstore:
+      store: memberlist
+
+ruler:
+  rule_path: /tmp/mimir/rules-local
+  enable_api: true
+  ring:
+    kvstore:
+      store: memberlist
+
+ruler_storage:
+  backend: filesystem
+  filesystem:
+    dir: /tmp/mimir/rules-storage
+
+store_gateway:
+  sharding_ring:
+    kvstore:
+      store: memberlist
+
+server:
+  http_listen_port: 9009
+
+memberlist:
+  abort_if_cluster_join_fails: false
+  bind_port: 7946
+  join_members:
+    - mimir
+
+# Limites para suportar regras de alerta
+limits:
+  ruler_max_rules_per_rule_group: 100
+  ruler_max_rule_groups_per_tenant: 100
+

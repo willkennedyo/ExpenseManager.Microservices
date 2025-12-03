@@ -1,0 +1,227 @@
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+  # Adição do receiver Prometheus para scraping de infraestrutura
+  prometheus:
+    config:
+      scrape_configs:
+        # Coleta métricas do próprio Collector (auto-monitoramento)
+        - job_name: 'otel-collector'
+          scrape_interval: 10s
+          static_configs:
+            - targets: ['0.0.0.0:8888']
+
+        # Coleta métricas do Mimir
+        - job_name: 'mimir'
+          scrape_interval: 10s
+          static_configs:
+            - targets: ['mimir:9009']
+
+        # Coleta métricas do Loki
+        - job_name: 'loki'
+          scrape_interval: 10s
+          static_configs:
+            - targets: ['loki:3100']
+
+        # Coleta métricas do Tempo
+        - job_name: 'tempo'
+          scrape_interval: 10s
+          static_configs:
+            - targets: ['tempo:3200']
+
+        # Coleta métricas do Grafana
+        - job_name: 'grafana'
+          scrape_interval: 10s
+          static_configs:
+            - targets: ['grafana:3000']
+
+processors:
+  # Memory Limiter - SEMPRE deve ser o primeiro processor
+  # Protege o Collector contra uso excessivo de memória
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
+  
+  batch:
+    timeout: 1s
+    send_batch_size: 1024
+    send_batch_max_size: 2048
+  
+  # Service Graph - Gera métricas de topologia de serviços
+  # Cria um mapa das inter-relações entre microserviços
+  servicegraph:
+    latency_histogram_buckets: [0.002, 0.004, 0.006, 0.008, 0.01, 0.05, 0.1, 0.2, 0.4, 0.8, 1.0, 1.4, 2.0, 5.0, 10.0, 15.0]
+    dimensions:
+      - deployment.environment
+      - service.namespace
+    store:
+      ttl: 2s
+      max_items: 1000
+  
+  # Span Processor - Permite manipular e enriquecer spans
+  #span:
+  #  name:
+  #    # Padroniza nomes de spans para melhor organização
+  #    from_attributes: ["http.method", "http.route"]
+  #    separator: " "
+  
+  # Transform Processor - Transformações avançadas usando OTTL
+  # Remove atributos sensíveis e padroniza formato de dados
+  #transform:
+  #  error_mode: ignore
+  #  trace_statements:
+  #    - context: span
+  #      statements:
+  #        # Remove informações sensíveis de queries
+  #        - replace_pattern(attributes["db.statement"], "password=\\S+", "password=***")
+  #        - replace_pattern(attributes["http.url"], "token=\\S+", "token=***")
+  #  metric_statements:
+  #    - context: metric
+  #      statements:
+  #        # Normaliza nomes de métricas customizadas
+  #        - set(description, "Expense Manager Custom Metric") where name == "expensemanager.metrics"
+  
+  # Tail Sampling - Sampling inteligente baseado em políticas
+  # Mantém todos os traces com erros e amostra os demais
+  #tail_sampling:
+  #  decision_wait: 10s
+  #  num_traces: 100
+  #  expected_new_traces_per_sec: 10
+  #  policies:
+      # Sempre mantém traces com erros
+      #- name: errors-policy
+      #  type: status_code
+      #  status_code:
+      #    status_codes: [ERROR]
+      # Sempre mantém traces lentos (> 2s)
+      #- name: latency-policy
+      #  type: latency
+      #  latency:
+      #    threshold_ms: 2000
+      # Mantém todos os traces do OcrWorker (serviço crítico)
+      #- name: ocr-worker-policy
+      #  type: string_attribute
+      #  string_attribute:
+      #    key: service.name
+      #    values: [ExpenseManager.OcrWorker]
+      # Amostra 20% dos demais traces
+      #- name: probabilistic-policy
+      #  type: probabilistic
+      #  probabilistic:
+      #    sampling_percentage: 20
+  
+  # Filter Processor - Remove telemetria desnecessária
+  #filter/healthchecks:
+  #  error_mode: ignore
+  #  traces:
+  #    span:
+  #      # Remove spans de health checks
+  #      - 'attributes["http.route"] == "/health"'
+  #      - 'attributes["http.route"] == "/healthz"'
+  #      - 'attributes["http.route"] == "/ready"'
+  #  logs:
+  #    log_record:
+  #      # Remove logs de health checks
+  #      - 'body == "Health check"'
+  #      - 'IsMatch(body, ".*healthcheck.*")'
+  
+  # Resource Processor - Enriquece recursos com metadados
+  #resource:
+  #  attributes:
+  #    - key: deployment.environment
+  #      value: local
+  #      action: upsert
+  #    - key: collector.name
+  #      value: expense-collector
+  #      action: insert
+  #    #- action: insert
+  #    #  key: loki.resource.labels
+  #    #  value: service.name, service.namespace
+
+  # Attributes Processor - Configura labels para Loki
+  # Promove EventId como label para facilitar queries
+  attributes/logs:
+    actions:
+      - action: insert
+        key: loki.attribute.labels
+        value: EventId
+
+  # Resource Processor específico para Loki - Remove service.namespace
+  # Isso faz com que o Loki use apenas service.name no label service_name
+  resource/loki:
+    attributes:
+      - key: service.namespace
+        action: delete
+
+exporters:
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+  
+  loki:
+    endpoint: "http://loki:3100/loki/api/v1/push"
+    tls:
+      insecure: true
+
+  prometheusremotewrite:
+    endpoint: http://mimir:9009/api/v1/push
+    tls:
+      insecure: true
+    resource_to_telemetry_conversion:
+      enabled: true
+
+  debug:
+    verbosity: detailed
+
+# Configuração de telemetria do próprio Collector
+# Expõe métricas internas na porta 8888
+service:
+  telemetry:
+    logs:
+      level: info
+    metrics:
+      level: detailed
+      address: 0.0.0.0:8888
+
+  extensions: []
+
+
+  pipelines:
+    # Pipeline de Traces
+    # memory_limiter sempre primeiro, depois span, filter e batch
+    traces:
+      receivers: [otlp]
+      #processors: [memory_limiter, span, transform, filter/healthchecks, batch]
+      processors: [batch]
+      exporters: [otlp/tempo, debug]
+
+    # Pipeline de Métricas de Aplicação
+    # Inclui métricas customizadas e métricas geradas automaticamente pelo servicegraph
+    metrics:
+      receivers: [otlp]
+      #processors: [memory_limiter, transform, resource, batch]
+      processors: [batch]
+      exporters: [prometheusremotewrite, debug]
+
+    # Pipeline para métricas de infraestrutura
+    # Não utiliza o 'resource processor' para preservar os labels originais dos jobs
+    metrics/infra:
+      receivers: [prometheus]
+      #processors: [memory_limiter, batch]
+      processors: [batch]
+      exporters: [prometheusremotewrite]
+
+    # Pipeline de Logs
+    # Remove service.namespace e promove EventId como label do Loki
+    logs:
+      receivers: [otlp]
+      #processors: [memory_limiter, filter/healthchecks, attributes/logs, resource/loki, batch]
+      processors: [attributes/logs, resource/loki, batch]
+      exporters: [loki, debug]

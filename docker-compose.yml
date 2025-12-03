@@ -1,0 +1,296 @@
+networks:
+  expense-network:
+    driver: bridge
+
+services:
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: microservices-rabbitmq
+    hostname: rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      - RABBITMQ_DEFAULT_USER=guest
+      - RABBITMQ_DEFAULT_PASS=guest
+      - RABBITMQ_ERLANG_COOKIE=SWQOKODSQALRPCLNMEQG
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    networks:
+      - expense-network
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  postgres-microservices:
+    image: postgres:15
+    container_name: microservices-postgres
+    ports:
+      - "5433:5432"
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=ExpenseManager
+    volumes:
+      - postgres-microservices-data:/var/lib/postgresql/data
+    networks:
+      - expense-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  submission-api:
+    build:
+      context: .
+      dockerfile: Services/ExpenseManager.SubmissionApi/Dockerfile
+    container_name: microservices-submission-api
+    ports:
+      - "5001:8080"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ConnectionStrings__DefaultConnection=Host=postgres-microservices;Database=ExpenseManager;Username=postgres;Password=postgres
+      - RabbitMQ__Host=rabbitmq
+      - OpenTelemetry__OtlpEndpoint=http://otel-collector:4317
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
+      - AWS_REGION=${AWS_REGION}
+      - S3_BUCKET_NAME=${S3_BUCKET_NAME}
+      - SQS_QUEUE_URL=${SQS_QUEUE_URL}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      postgres-microservices:
+        condition: service_healthy
+    networks:
+      - expense-network
+
+  validation-worker:
+    build:
+      context: .
+      dockerfile: Services/ExpenseManager.ValidationWorker/Dockerfile
+    container_name: microservices-validation-worker
+    environment:
+      - RabbitMQ__Host=rabbitmq
+      - OpenTelemetry__OtlpEndpoint=http://otel-collector:4317
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - expense-network
+
+  risk-worker:
+    build:
+      context: .
+      dockerfile: Services/ExpenseManager.RiskWorker/Dockerfile
+    container_name: microservices-risk-worker
+    environment:
+      - RabbitMQ__Host=rabbitmq
+      - OpenTelemetry__OtlpEndpoint=http://otel-collector:4317
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - expense-network
+
+  status-notifier-worker:
+    build:
+      context: .
+      dockerfile: Services/ExpenseManager.StatusNotifierWorker/Dockerfile
+    container_name: microservices-status-notifier-worker
+    environment:
+      - RabbitMQ__Host=rabbitmq
+      - OpenTelemetry__OtlpEndpoint=http://otel-collector:4317
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - expense-network
+
+  approval-worker:
+    build:
+      context: .
+      dockerfile: Services/ExpenseManager.ApprovalWorker/Dockerfile
+    container_name: microservices-approval-worker
+    environment:
+      - RabbitMQ__Host=rabbitmq
+      - OpenTelemetry__OtlpEndpoint=http://otel-collector:4317
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - expense-network
+
+  postapproval-worker:
+    build:
+      context: .
+      dockerfile: Services/ExpenseManager.PostApprovalWorker/Dockerfile
+    container_name: microservices-postapproval-worker
+    environment:
+      - ConnectionStrings__DefaultConnection=Host=postgres-microservices;Database=ExpenseManager;Username=postgres;Password=postgres
+      - RabbitMQ__Host=rabbitmq
+      - OpenTelemetry__OtlpEndpoint=http://otel-collector:4317
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      postgres-microservices:
+        condition: service_healthy
+    networks:
+      - expense-network
+
+  payment-worker:
+    build:
+      context: .
+      dockerfile: Services/ExpenseManager.PaymentWorker/Dockerfile
+    container_name: microservices-payment-worker
+    environment:
+      - RabbitMQ__Host=rabbitmq
+      - OpenTelemetry__OtlpEndpoint=http://otel-collector:4317
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - expense-network
+
+  analytics-worker:
+    build:
+      context: .
+      dockerfile: Services/ExpenseManager.AnalyticsWorker/Dockerfile
+    container_name: microservices-analytics-worker
+    environment:
+      - RabbitMQ__Host=rabbitmq
+      - OpenTelemetry__OtlpEndpoint=http://otel-collector:4317
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - expense-network
+
+  ocr-worker:
+    build:
+      context: .
+      dockerfile: Services/ExpenseManager.OcrWorker/Dockerfile
+    container_name: microservices-ocr-worker
+    environment:
+      - RabbitMQ__Host=rabbitmq
+      - OpenTelemetry__OtlpEndpoint=http://otel-collector:4317
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
+      - AWS_REGION=${AWS_REGION}
+      - S3_BUCKET_NAME=${S3_BUCKET_NAME}
+      - SQS_QUEUE_URL=${SQS_QUEUE_URL}
+      - DYNAMODB_TABLE_NAME=${DYNAMODB_TABLE_NAME}
+      - AWS_SQS_MAX_MESSAGES=${AWS_SQS_MAX_MESSAGES:-10}
+      - AWS_SQS_WAIT_TIME_SECONDS=${AWS_SQS_WAIT_TIME_SECONDS:-10}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - expense-network
+
+  verification-worker:
+    build:
+      context: .
+      dockerfile: Services/ExpenseManager.VerificationWorker/Dockerfile
+    container_name: microservices-verification-worker
+    environment:
+      - ConnectionStrings__DefaultConnection=Host=postgres-microservices;Database=ExpenseManager;Username=postgres;Password=postgres
+      - RabbitMQ__Host=rabbitmq
+      - OpenTelemetry__OtlpEndpoint=http://otel-collector:4317
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
+      - AWS_REGION=${AWS_REGION}
+      - DYNAMODB_TABLE_NAME=${DYNAMODB_TABLE_NAME}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      postgres-microservices:
+        condition: service_healthy
+    networks:
+      - expense-network
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.91.0
+    container_name: expense-collector
+    command: ["--config=/etc/otel-collector-config.yaml"]
+    volumes:
+      - ./devops/config/otel-collector-config.yaml:/etc/otel-collector-config.yaml
+    ports:
+      - "4317:4317" # OTLP gRPC
+      - "4318:4318" # OTLP HTTP
+      - "8888:8888" # Metrics
+    networks:
+      - expense-network
+
+  grafana:
+    image: grafana/grafana:10.2.0
+    container_name: expense-grafana
+    environment:
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
+      - GF_AUTH_DISABLE_LOGIN_FORM=true
+      - GF_FEATURE_TOGGLES_ENABLE=traceToMetrics,correlations
+      - GF_INSTALL_PLUGINS=grafana-piechart-panel
+      # Configurações de Unified Alerting
+      - GF_UNIFIED_ALERTING_ENABLED=true
+      - GF_ALERTING_ENABLED=false
+      # Usar banco de dados interno do Grafana para alertas (não Mimir)
+      - GF_UNIFIED_ALERTING_RULE_STORE_TYPE=sqlite
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./devops/config/grafana/provisioning:/etc/grafana/provisioning
+      - ./devops/config/grafana/definitions:/var/lib/grafana/dashboards
+    depends_on:
+      - loki
+      - tempo
+      - mimir
+    networks:
+      - expense-network
+
+  loki:
+    image: grafana/loki:3.0.0
+    container_name: expense-loki
+    command: -config.file=/etc/loki.yaml
+    volumes:
+      - ./devops/config/loki-config.yaml:/etc/loki.yaml
+    ports:
+      - "3100:3100"
+    networks:
+      - expense-network
+
+  tempo:
+    image: grafana/tempo:2.4.0
+    container_name: expense-tempo
+    command: ["-config.file=/etc/tempo.yaml" ]
+    volumes:
+      - ./devops/config/tempo-config.yaml:/etc/tempo.yaml
+    ports:
+      - "3200:3200" # Tempo HTTP API
+      - "9095:9095" # Tempo gRPC API 
+      - "4317"      # OTLP gRPC
+    networks:
+      - expense-network 
+
+  mimir:
+    image: grafana/mimir:2.12.0
+    container_name: expense-mimir
+    command: ["-ingester.native-histograms-ingestion-enabled=true", "-config.file=/etc/mimir.yaml"]
+    volumes:
+      - ./devops/config/mimir-config.yaml:/etc/mimir.yaml
+    ports:
+      - "9009:9009"
+    networks:
+      - expense-network
+volumes:
+  postgres-microservices-data:
+  rabbitmq-data:
+  tempo-data:
+  loki-data:
+  mimir-data:
+  grafana-data:
+  localstack-data:

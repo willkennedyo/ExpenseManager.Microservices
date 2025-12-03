@@ -1,0 +1,176 @@
+using System.Diagnostics;
+using Amazon.S3;
+using Amazon.SQS;
+using ExpenseManager.Messaging.Metrics;
+using ExpenseManager.Messaging.OpenTelemetry;
+using ExpenseManager.Messaging.RabbitMq;
+using ExpenseManager.SubmissionApi.Data;
+using ExpenseManager.SubmissionApi.Services;
+using HealthChecks.UI.Client;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
+using OpenTelemetry.Logs;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
+
+var builder = WebApplication.CreateBuilder(args);
+
+var serviceName = "ExpenseManager.SubmissionApi";
+var activitySource = new ActivitySource(serviceName);
+
+builder.Services.AddSingleton(activitySource);
+builder.Services.AddSingleton<ExpenseMetrics>();
+builder.Services.AddControllers();
+builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddSwaggerGen();
+
+builder.Services.AddDbContext<ExpenseDbContext>((serviceProvider, options) =>
+{
+    var activitySourceLocal = serviceProvider.GetRequiredService<ActivitySource>();
+    var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+    options.UseNpgsql(connectionString)
+           .AddInterceptors(new ObservabilityInterceptor(activitySourceLocal));
+});
+
+// Criar publisher de forma ass√≠ncrona
+var publisher = await RabbitMqPublisher.CreateAsync(
+    builder.Configuration["RabbitMQ:Host"] ?? "localhost",
+    serviceName);
+
+builder.Services.AddSingleton(publisher);
+
+// Configure AWS Services (optional - only if credentials are available)
+var awsAccessKey = builder.Configuration["AWS_ACCESS_KEY_ID"];
+var awsSecretKey = builder.Configuration["AWS_SECRET_ACCESS_KEY"];
+var awsRegion = builder.Configuration["AWS_REGION"] ?? "us-east-1";
+
+var otlpEndpoint = builder.Configuration["OpenTelemetry:OtlpEndpoint"] ?? "http://localhost:4317";
+var resourceBuilder = ResourceBuilder.CreateDefault()
+    .AddService(serviceName)
+    .AddAttributes(new[]
+    {
+        new KeyValuePair<string, object>("service.namespace", "ExpenseManager.Microservices"),
+        new KeyValuePair<string, object>("deployment.environment", "local")
+    });
+
+builder.Services.AddOpenTelemetry()
+    .WithTracing(tracerProviderBuilder =>
+    {
+        tracerProviderBuilder
+            .SetResourceBuilder(resourceBuilder)
+            .AddSource(serviceName)
+            .AddAspNetCoreInstrumentation()
+            .AddHttpClientInstrumentation()
+            .AddEntityFrameworkCoreInstrumentation()
+            .AddAWSInstrumentation()
+            .AddXRayTraceId()
+            .AddOtlpExporter(options =>
+            {
+                options.Endpoint = new Uri(otlpEndpoint);
+            });
+    })
+    .WithMetrics(metricsBuilder =>
+    {
+        metricsBuilder
+            .SetResourceBuilder(resourceBuilder)
+            .AddMeter("ExpenseManager.CustomMetrics")
+            .SetExemplarFilter(ExemplarFilterType.TraceBased)
+            .AddProcessInstrumentation()
+            .AddRuntimeInstrumentation()
+            .AddAspNetCoreInstrumentation()
+            .AddHttpClientInstrumentation()
+            .AddOtlpExporter(options =>
+            {
+                options.Endpoint = new Uri(otlpEndpoint);
+            });
+    });
+
+builder.Logging.AddOpenTelemetry(options =>
+{
+    options
+        .SetResourceBuilder(resourceBuilder)
+        .AddOtlpExporter(exporterOptions =>
+        {
+            exporterOptions.Endpoint = new Uri(otlpEndpoint);
+        });
+    options.IncludeFormattedMessage = true;
+    options.IncludeScopes = true;
+});
+
+if (!string.IsNullOrEmpty(awsAccessKey) && !string.IsNullOrEmpty(awsSecretKey))
+{
+    builder.Services.AddSingleton<IAmazonS3>(sp =>
+        new AmazonS3Client(awsAccessKey, awsSecretKey,
+            Amazon.RegionEndpoint.GetBySystemName(awsRegion)));
+
+    builder.Services.AddSingleton<IAmazonSQS>(sp =>
+        new AmazonSQSClient(awsAccessKey, awsSecretKey,
+            Amazon.RegionEndpoint.GetBySystemName(awsRegion)));
+
+    builder.Services.AddSingleton<S3Service>();
+    builder.Services.AddSingleton<SqsPublisher>();
+}
+
+// Configure Health Checks
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+var rabbitMqHost = builder.Configuration["RabbitMQ:Host"] ?? "localhost";
+
+builder.Services.AddHealthChecks()
+    .AddNpgSql(
+        connectionString ?? "Host=localhost;Database=ExpenseManager;Username=postgres;Password=postgres",
+        name: "database",
+        failureStatus: HealthStatus.Degraded,
+        tags: new[] { "db", "postgresql" })
+    // TODO: AspNetCore.HealthChecks.Rabbitmq n„o compatÌvel com RabbitMQ.Client 7.x
+    // .AddRabbitMQ(
+    //.AddCheck<CustomHealthCheck>("custom-logic", tags: new[] { "custom" });
+    //
+    //builder.Services.AddSingleton<IHealthCheckPublisher, HealthCheckPublisher>();
+    //builder.Services.Configure<HealthCheckPublisherOptions>(options =>
+    //{
+    //options.Delay = TimeSpan.FromSeconds(10);
+    //options.Period = TimeSpan.FromSeconds(30);
+    //});
+    //
+    //var app = builder.Build();
+    //
+    //using (var scope = app.Services.CreateScope())
+    //{
+    //var db = scope.ServiceProvider.GetRequiredService<ExpenseDbContext>();
+    //db.Database.EnsureCreated();
+    //}
+    //
+    //if (app.Environment.IsDevelopment())
+    //{
+    //app.UseSwagger();
+    //app.UseSwaggerUI();
+    //}
+    //
+    //app.Use(async (context, next) =>
+    //{
+    //context.Response.Headers.Append("request-id", Activity.Current?.TraceId.ToString() ?? string.Empty);
+    //await next();
+    //});
+    //
+    //// Health Check Endpoints
+    //app.MapHealthChecks("/health", new HealthCheckOptions
+    //{
+    //ResponseWriter = UIResponseWriter.WriteHealthCheckUIResponse,
+    //Predicate = _ => true
+    //});
+    //
+    //app.MapHealthChecks("/health/ready", new HealthCheckOptions
+    //{
+    //Predicate = check => check.Tags.Contains("db") || check.Tags.Contains("messaging")
+    //});
+    //
+    //app.MapHealthChecks("/health/live", new HealthCheckOptions
+    //{
+    //Predicate = _ => false  // Apenas verifica se processo est√° vivo
+    //});
+    //
+    //app.MapControllers();
+    //
+    //app.Run();

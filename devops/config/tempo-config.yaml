@@ -1,0 +1,88 @@
+server:
+  http_listen_port: 3200
+  grpc_listen_port: 9095
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
+          
+
+ingester:
+  trace_idle_period: 10s
+  max_block_bytes: 1_000_000
+  max_block_duration: 5m
+
+compactor:
+  compaction:
+    compaction_window: 1h
+    max_block_bytes: 100_000_000
+    block_retention: 1h
+    compacted_block_retention: 10m
+
+storage:
+  trace:
+    backend: local
+    local:
+      path: /tmp/tempo/blocks
+    wal:
+      path: /tmp/tempo/wal
+
+# Metrics Generator - Gera métricas de Service Graph e span metrics a partir dos traces
+metrics_generator:
+  # Registry configura as métricas a serem geradas
+  registry:
+    external_labels:
+      source: tempo
+      cluster: expense-manager-local
+  
+  # Storage para as métricas geradas
+  storage:
+    path: /tmp/tempo/generator/wal
+    remote_write:
+      - url: http://mimir:9009/api/v1/push
+        send_exemplars: true
+  
+  # Configuração dos processadores de métricas
+  processor:
+    # Service Graphs - Gera métricas de topologia (client->server)
+    service_graphs:
+      # Dimensões adicionais nas métricas de service graph
+      dimensions:
+        - deployment.environment
+        - service.namespace
+      # Histograma de latência
+      histogram_buckets: [0.002, 0.004, 0.006, 0.008, 0.01, 0.05, 0.1, 0.2, 0.4, 0.8, 1.0, 1.4, 2.0, 5.0, 10.0, 15.0]
+      # Configurações de peers (pares client-server)
+      peer_attributes:
+        - peer.service        # Padrão OpenTelemetry (agora definido pelo enricher)
+        - db.system          # Para chamadas de banco de dados (postgresql, mysql, etc)
+        - server.address     # Fallback para HTTP/outros
+        - http.url           # Para chamadas HTTP externas
+        - rpc.service        # Para chamadas gRPC/RPC
+    
+    # Span Metrics - Gera métricas RED (Rate, Errors, Duration) por serviço
+    span_metrics:
+      # Dimensões para métricas de span
+      dimensions:
+        - http.method
+        - http.status_code
+        - service.version
+      # Histograma de latência de spans
+      histogram_buckets: [0.002, 0.004, 0.006, 0.008, 0.01, 0.05, 0.1, 0.2, 0.4, 0.8, 1.0, 1.4, 2.0, 5.0, 10.0, 15.0]
+      # Habilita métricas por recurso
+      enable_target_info: true
+
+# Overrides permite configurações específicas por tenant (não usado em single-tenant)
+overrides:
+  defaults:
+    metrics_generator:
+      processors: [service-graphs, span-metrics]
+      # Sampling: 1.0 = 100% dos traces geram métricas
+      collection_interval: 15s
+      max_active_series: 10000
+

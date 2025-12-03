@@ -1,0 +1,192 @@
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: ExpenseManager Business Metrics
+    folder: ExpenseManager Alerts
+    interval: 1m
+    rules:
+      - uid: expense_high_rejection_rate
+        title: Alta Taxa de Rejeição de Despesas
+        condition: A
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: mimir
+            model:
+              expr: |
+                (
+                  sum(rate(expensemanager_expenses_rejected_total[5m]))
+                  /
+                  (sum(rate(expensemanager_expenses_approved_total[5m])) + sum(rate(expensemanager_expenses_rejected_total[5m])))
+                ) * 100 > 20
+              instant: true
+              refId: A
+        noDataState: NoData
+        execErrState: Error
+        for: 5m
+        annotations:
+          description: 'A taxa de rejeição de despesas está acima do threshold de 20%. Isso pode indicar problemas com validação de regras de negócio ou aumento de despesas fraudulentas.'
+          summary: Taxa de rejeição de despesas acima de 20%
+        labels:
+          severity: warning
+          category: business
+          team: expense-management
+        isPaused: false
+
+      - uid: expense_high_validation_latency
+        title: Latência Alta na Validação de Despesas
+        condition: A
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: mimir
+            model:
+              expr: histogram_quantile(0.95, sum by (le) (rate(expensemanager_validation_duration_seconds_bucket[5m]))) > 0.200
+              instant: true
+              refId: A
+        noDataState: NoData
+        execErrState: Error
+        for: 5m
+        annotations:
+          description: 'O percentil 95 (P95) da latência de validação está acima do threshold de 200ms. Investigue possíveis gargalos no serviço de validação.'
+          summary: Latência P95 de validação acima de 200ms
+        labels:
+          severity: warning
+          category: performance
+          team: expense-management
+        isPaused: false
+
+  - orgId: 1
+    name: ExpenseManager Runtime .NET
+    folder: ExpenseManager Alerts
+    interval: 1m
+    rules:
+      - uid: dotnet_high_exception_rate
+        title: Taxa Elevada de Exceções .NET
+        condition: A
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: mimir
+            model:
+              expr: sum(rate(process_runtime_dotnet_exceptions_count_total[5m])) > 0.1
+              instant: true
+              refId: A
+        noDataState: NoData
+        execErrState: Error
+        for: 3m
+        annotations:
+          description: 'A taxa de exceções .NET está acima do threshold de 0.1/s (6/min). Verifique logs e traces para identificar a causa raiz.'
+          summary: Taxa de exceções acima de 0.1 por segundo
+        labels:
+          severity: critical
+          category: runtime
+          team: platform
+        isPaused: false
+
+      - uid: dotnet_frequent_gen2_gc
+        title: Coletas Frequentes de Garbage Collection Gen2
+        condition: A
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: mimir
+            model:
+              expr: sum by (service_name) (rate(process_runtime_dotnet_gc_collections_count_total{generation="gen2"}[5m])) > 0.016
+              instant: true
+              refId: A
+        noDataState: NoData
+        execErrState: Error
+        for: 5m
+        annotations:
+          description: 'O serviço está realizando mais de 1 coleta Gen2 por minuto. Isso indica alta pressão de memória e pode impactar performance. Investigue memory leaks ou alocações excessivas.'
+          summary: GC Gen2 acima de 1 coleta por minuto
+        labels:
+          severity: warning
+          category: runtime
+          team: platform
+        isPaused: false
+
+      - uid: dotnet_threadpool_saturation
+        title: Saturação do Thread Pool .NET
+        condition: A
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: mimir
+            model:
+              expr: sum by (service_name) (process_runtime_dotnet_thread_pool_queue_length) > 50
+              instant: true
+              refId: A
+        noDataState: NoData
+        execErrState: Error
+        for: 2m
+        annotations:
+          description: 'O serviço possui mais de 50 itens na fila do thread pool. Isso indica saturação de threads e pode causar degradação de performance ou timeouts. Considere otimizar tarefas assíncronas ou aumentar recursos.'
+          summary: Fila do thread pool com mais de 50 itens
+        labels:
+          severity: warning
+          category: runtime
+          team: platform
+        isPaused: false
+
+      - uid: dotnet_high_heap_size
+        title: Tamanho Elevado do Heap .NET
+        condition: A
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: mimir
+            model:
+              expr: sum by (service_name) (process_runtime_dotnet_gc_heap_size_bytes) > 536870912
+              instant: true
+              refId: A
+        noDataState: NoData
+        execErrState: Error
+        for: 10m
+        annotations:
+          description: 'O serviço está utilizando mais de 512MB de heap. Monitore para possíveis memory leaks.'
+          summary: Heap acima de 512MB
+        labels:
+          severity: info
+          category: runtime
+          team: platform
+        isPaused: false
+
+      - uid: dotnet_high_cpu_usage
+        title: Alto Uso de CPU .NET
+        condition: A
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: mimir
+            model:
+              expr: rate(process_runtime_dotnet_cpu_time_seconds_total[5m]) > 0.8
+              instant: true
+              refId: A
+        noDataState: NoData
+        execErrState: Error
+        for: 5m
+        annotations:
+          description: 'O uso de CPU está acima de 80%. Verifique processos intensivos ou loops infinitos.'
+          summary: Uso de CPU acima de 80%
+        labels:
+          severity: warning
+          category: runtime
+          team: platform
+        isPaused: false
